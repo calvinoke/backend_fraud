@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Virtual environments
+venv/
+env/
+frauded/
+
+# Python packages
+*.egg-info/
+dist/
+build/
+
+# ML models (optional if large)
+*.pkl
+*.joblib
+
+# OS
+.DS_Store
+Thumbs.db
+
+# VSCode
+.vscode/
