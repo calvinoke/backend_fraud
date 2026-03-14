@@ -1,5 +1,4 @@
 from fastapi import APIRouter, HTTPException, Depends
-from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
 from datetime import timedelta
 from pydantic import BaseModel
@@ -14,6 +13,13 @@ router = APIRouter()
 # Pydantic model for Register
 # ============================
 class RegisterRequest(BaseModel):
+    username: str
+    password: str
+
+# ============================
+# Pydantic model for Login
+# ============================
+class LoginRequest(BaseModel):
     username: str
     password: str
 
@@ -35,22 +41,27 @@ def register(request: RegisterRequest):
         raise HTTPException(status_code=400, detail="Username may already exist")
 
 # ============================
-# 2. LOGIN USER
+# 2. LOGIN USER (JSON Version)
 # ============================
 @router.post("/login")
-def login(form_data: OAuth2PasswordRequestForm = Depends()):
+def login(request: LoginRequest):
     with engine.connect() as conn:
         user = conn.execute(
-            select(users_table).where(users_table.c.username == form_data.username)
+            select(users_table).where(users_table.c.username == request.username)
         ).first()
-    if not user or not verify_password(form_data.password, user.hashed_password):
+    if not user or not verify_password(request.password, user.hashed_password):
         raise HTTPException(status_code=401, detail="Invalid credentials")
     
     access_token = create_access_token(
-        {"sub": form_data.username},
+        {"sub": request.username},
         timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     )
-    return {"access_token": access_token, "token_type": "bearer"}
+    return {
+        "message": "Login successful",
+        "access_token": access_token, 
+        "token_type": "bearer",
+        "username": request.username
+    }
 
 # ============================
 # 3. GET CURRENT USER

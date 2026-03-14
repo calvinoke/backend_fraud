@@ -1,4 +1,5 @@
 from fastapi import APIRouter, UploadFile, File, HTTPException, Depends
+from pydantic import BaseModel
 import pandas as pd
 import numpy as np
 from datetime import datetime
@@ -7,11 +8,13 @@ from ..database.db import engine
 from ..database.models import predictions_table
 from ..core.security import get_current_user
 from ..services.websocket_manager import manager
-#import asyncio
 import asyncio
 import joblib
 import os
 import uuid
+#from aiokafka import AIOKafkaProducer
+import json
+import logging
 
 router = APIRouter()
 
@@ -52,11 +55,16 @@ def fraud_risk(prob: float, threshold_val: float = threshold):
 # ==========================================
 # 3. SINGLE PREDICTION
 # ==========================================
+class FeaturesInput(BaseModel):
+    features_input: list[float]
+
 @router.post("/predict")
-def predict(features_input: list[float], current_user: str = Depends(get_current_user)):
+async def predict(request: FeaturesInput, current_user: str = Depends(get_current_user)):
+    features_input = request.features_input
+
     if len(features_input) != len(features):
         raise HTTPException(status_code=400,
-                            detail=f"Expected {len(features)} features, got {len(features_input)}")
+                          detail=f"Expected {len(features)} features, got {len(features_input)}")
 
     # Ensure feature order matches saved features
     data_dict = dict(zip(features, features_input))
@@ -150,19 +158,54 @@ async def predict_batch(file: UploadFile = File(...), current_user: str = Depend
     return {"total_transactions": len(results), "results": results}
 
 # ==========================================
-# 5. REAL-TIME KAFKA STREAMING (Optional)
+# 5. REAL-TIME KAFKA STREAMING
 # ==========================================
-# @router.post("/predict-stream")
-# def predict_stream(features_input: list[float], current_user: str = Depends(get_current_user)):
-#     if len(features_input) != len(features):
-#         raise HTTPException(status_code=400,
-#                             detail=f"Expected {len(features)} features, got {len(features_input)}")
-#     transaction_id = str(uuid.uuid4())
-#     transaction = {
-#         "id": transaction_id,
-#         "features": features_input,
-#         "user": current_user
-#     }
-#     # Send to Kafka
-#     send_transaction("transactions", transaction)
-#     return {"message": "Transaction sent to Kafka for real-time prediction", "transaction_id": transaction_id}
+# Kafka producer setup
+#KAFKA_BOOTSTRAP_SERVERS = "localhost:9092"
+#KAFKA_TRANSACTIONS_TOPIC = "transactions"
+
+# Initialize Kafka producer
+#producer = None
+
+#async def get_kafka_producer():
+#    global producer
+ #   if producer is None:
+ #       producer = AIOKafkaProducer(bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS)
+  #      await producer.start()
+ #   return producer
+
+#@router.post("/predict-stream")
+#async def predict_stream(features_input: list[float], current_user: str = Depends(get_current_user)):
+  #  if len(features_input) != len(features):
+   #     raise HTTPException(status_code=400,
+     #                     detail=f"Expected {len(features)} features, got {len(features_input)}")
+    
+    #transaction_id = str(uuid.uuid4())
+   # transaction = {
+   #     "id": transaction_id,
+   #     "features": features_input,
+   #     "user": current_user
+   # }
+   # 
+   ## # Send to Kafka
+   # producer = await get_kafka_producer()
+   # try:
+   #     await producer.send_and_wait(
+   #         KAFKA_TRANSACTIONS_TOPIC,
+   #         json.dumps(transaction).encode("utf-8")
+   #     )
+   #     logging.info(f"Transaction sent to Kafka: {transaction_id}")
+   # except Exception as e:
+   #     logging.error(f"Failed to send transaction to Kafka: {e}")
+   #     raise HTTPException(status_code=500, detail="Failed to send transaction to Kafka")
+   # 
+   # return {
+   #     "message": "Transaction sent to Kafka for real-time prediction",
+   #     "transaction_id": transaction_id
+   # }
+#
+# G#raceful shutdown for Kafka producer
+##@ro#uter.on_event("shutdown")
+#async def shutdown_event():
+#    if producer:
+#        await producer.stop()
