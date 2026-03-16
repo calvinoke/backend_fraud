@@ -60,36 +60,43 @@ class FeaturesInput(BaseModel):
 
 @router.post("/predict")
 async def predict(request: FeaturesInput, current_user: str = Depends(get_current_user)):
-    features_input = request.features_input
+    # Load models and features
+    features = joblib.load("models/features.pkl")
+    scaler = joblib.load("models/scaler.pkl")
+    fraud_model = joblib.load("models/fraud_model.pkl")
+    isolation_model = joblib.load("models/isolation_model.pkl")
+    
+    # Validate input length matches expected features
+    if len(request.features_input) != 30:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Expected 30 features, got {len(request.features_input)}"
+        )
 
-    if len(features_input) != len(features):
-        raise HTTPException(status_code=400,
-                          detail=f"Expected {len(features)} features, got {len(features_input)}")
-
-    # Ensure feature order matches saved features
-    data_dict = dict(zip(features, features_input))
+    # Create DataFrame with correct feature order
+    data_dict = dict(zip(features, request.features_input))
     data = pd.DataFrame([data_dict])[features].values
 
     # Scale features
     scaled = scaler.transform(data)
 
-    # Classifier prediction
+    # Fraud prediction
     pred = fraud_model.predict(scaled)[0]
     prob = fraud_model.predict_proba(scaled)[0][1]
 
-    # Isolation Forest anomaly detection
+    # Anomaly detection
     iso_pred = isolation_model.predict(scaled)[0]
-    iso_pred = 1 if iso_pred == -1 else 0
+    iso_pred = 1 if iso_pred == -1 else 0  # Convert IsolationForest output (-1=anomaly, 1=normal)
 
     # Combine predictions
     final_pred = int(np.logical_or(pred, iso_pred))
-    risk = fraud_risk(prob)
+    risk = fraud_risk(prob)  # Your risk calculation function
     label = "Fraud" if final_pred == 1 else "Legitimate"
 
     # Save to DB
     with engine.connect() as conn:
         conn.execute(predictions_table.insert().values(
-            features=features_input,
+            features=list(request.features_input),
             fraud_prediction=int(final_pred),
             fraud_probability=float(prob),
             label=label,
@@ -97,65 +104,98 @@ async def predict(request: FeaturesInput, current_user: str = Depends(get_curren
         ))
         conn.commit()
 
-    # Send WebSocket alert asynchronously
+    # WebSocket notification
     asyncio.create_task(manager.send_personal_message(current_user, {
         "type": "new_prediction",
         "fraud_probability": float(prob),
         "risk_level": risk
     }))
 
-    return {"label": label, "fraud_probability": float(prob), "risk": risk}
-
+    return {
+        "label": label,
+        "fraud_probability": float(prob),
+        "risk": risk,
+        "features_used": features  # Return feature names for reference
+    }
 # ==========================================
 # 4. BATCH PREDICTION
 # ==========================================
 @router.post("/predict-batch")
 async def predict_batch(file: UploadFile = File(...), current_user: str = Depends(get_current_user)):
-    # Explicitly read strings for categorical columns to avoid Pandas warnings
-    df = pd.read_csv(file.file, dtype=str)
-
-    # Ensure column count matches
-    if df.shape[1] != len(features):
-        raise HTTPException(status_code=400, detail=f"CSV must have {len(features)} columns")
-
-    # Ensure feature order matches
-    df = df[features].astype(float)
-
-    # Scale features
-    scaled = scaler.transform(df.values)
-
-    # Classifier prediction
-    preds = fraud_model.predict(scaled)
-    probs = fraud_model.predict_proba(scaled)[:, 1]
-
-    # Isolation Forest anomaly detection
-    iso_preds = np.where(isolation_model.predict(scaled) == -1, 1, 0)
-
-    # Combine predictions
-    final_preds = np.logical_or(preds, iso_preds).astype(int)
-
-    results = []
-    with engine.connect() as conn:
-        for i in range(len(final_preds)):
-            label = "Fraud" if final_preds[i] == 1 else "Legitimate"
-            risk = fraud_risk(probs[i])
-            conn.execute(predictions_table.insert().values(
-                features=df.iloc[i].tolist(),
-                fraud_prediction=int(final_preds[i]),
-                fraud_probability=float(probs[i]),
-                label=label,
-                created_at=datetime.utcnow()
-            ))
-            results.append({"label": label, "probability": float(probs[i]), "risk": risk})
-        conn.commit()
-
-    # Send WebSocket batch alert asynchronously
-    asyncio.create_task(manager.send_personal_message(current_user, {
-        "type": "batch_prediction",
-        "total_transactions": len(results)
-    }))
-
-    return {"total_transactions": len(results), "results": results}
+    try:
+        # Load features from saved model
+        features = joblib.load("models/features.pkl")
+        
+        # Read CSV file
+        df = pd.read_csv(file.file, dtype=str)
+        
+        # Validate column count
+        if df.shape[1] != len(features):
+            raise HTTPException(
+                status_code=400,
+                detail=f"CSV must have {len(features)} columns. Found {df.shape[1]} columns."
+            )
+        
+        # Ensure feature order matches and convert to float
+        df = df[features].astype(float)
+        
+        # Scale features
+        scaled = scaler.transform(df.values)
+        
+        # Fraud prediction
+        preds = fraud_model.predict(scaled)
+        probs = fraud_model.predict_proba(scaled)[:, 1]
+        
+        # Anomaly detection
+        iso_preds = np.where(isolation_model.predict(scaled) == -1, 1, 0)
+        
+        # Combine predictions
+        final_preds = np.logical_or(preds, iso_preds).astype(int)
+        
+        # Prepare results
+        results = []
+        with engine.connect() as conn:
+            for i in range(len(final_preds)):
+                label = "Fraud" if final_preds[i] == 1 else "Legitimate"
+                risk = fraud_risk(probs[i])
+                conn.execute(
+                    predictions_table.insert().values(
+                        transaction_id=f"TX-{i+1}",  # Add sequential ID
+                        features=df.iloc[i].tolist(),
+                        fraud_prediction=int(final_preds[i]),
+                        fraud_probability=float(probs[i]),
+                        label=label,
+                        created_at=datetime.utcnow(),
+                        user_id=current_user.id  # Associate with current user
+                    )
+                )
+                results.append({
+                    "transaction_id": f"TX-{i+1}",  # Sequential ID
+                    "label": label,
+                    "fraud_probability": float(probs[i]),
+                    "risk": risk
+                })
+            conn.commit()
+        
+        # Send WebSocket batch alert
+        asyncio.create_task(manager.send_personal_message(current_user, {
+            "type": "batch_prediction",
+            "total_transactions": len(results),
+            "fraud_count": sum(final_preds)
+        }))
+        
+        return {
+            "total_transactions": len(results),
+            "fraud_count": sum(final_preds),
+            "results": results
+        }
+    
+    except pd.errors.EmptyDataError:
+        raise HTTPException(status_code=400, detail="The CSV file is empty.")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid data format: {str(e)}")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}")
 
 # ==========================================
 # 5. REAL-TIME KAFKA STREAMING
