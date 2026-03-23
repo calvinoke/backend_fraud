@@ -11,10 +11,10 @@ from ..services.websocket_manager import manager
 import asyncio
 import joblib
 import os
-import uuid
+#import uuid
 #from aiokafka import AIOKafkaProducer
-import json
-import logging
+#import json
+#import logging
 
 router = APIRouter()
 
